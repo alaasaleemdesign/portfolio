@@ -450,6 +450,31 @@ const introLayout = `<style id="desktop-intro-layout">
 }
 </style>`;
 if (!html.includes(introLayout)) html = html.replace("</head>", introLayout + "\n</head>");
+// Render both repeated rows once, with stable desktop font metrics.
+const ribbonStart = 'fillTrack($("#trkO"), C.ribbonA); fillTrack($("#trkD"), C.ribbonB);';
+const ribbonLoader = `/* stable-ribbons */
+(() => {
+  const orange = $("#trkO"), dark = $("#trkD");
+  let rendered = false, timer;
+  function render(useBrand) {
+    if (rendered) return;
+    rendered = true;
+    clearTimeout(timer);
+    if (!useBrand) {
+      for (const track of [orange, dark]) track.style.fontFamily = "system-ui, sans-serif";
+    }
+    fillTrack(orange, C.ribbonA);
+    fillTrack(dark, C.ribbonB);
+  }
+  if (!window.matchMedia("(min-width: 901px)").matches) return render(true);
+  if (!document.fonts || !document.fonts.load) return render(false);
+  timer = setTimeout(() => render(false), 1200);
+  const sample = C.ribbonA.concat(C.ribbonB).join(" ");
+  document.fonts.load('900 30px "Thmanyah"', sample)
+    .then(faces => render(faces.length > 0), () => render(false));
+})();`;
+if (html.includes(ribbonStart)) html = html.replace(ribbonStart, () => ribbonLoader);
+else if (!html.includes('/* stable-ribbons */')) console.warn('Ribbon markup changed, skipping ribbon optimization.');
 write('index.html', html);
 
 /* ------------------------------ sitemap.xml ------------------------------ */
