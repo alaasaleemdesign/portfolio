@@ -439,6 +439,17 @@ const mobileGlow = `<style id="mobile-hero-glow">
 }
 </style>`;
 if (!html.includes(mobileGlow)) html = html.replace("</head>", mobileGlow + "\n</head>");
+// Keep the desktop intro centered independently of fallback font widths.
+const introLayout = `<style id="desktop-intro-layout">
+@media (min-width:901px){
+  #intro .ib{position:absolute;inset:0;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;pointer-events:none}
+  #intro .st{aspect-ratio:1}
+  #intro .st svg{width:100%;height:100%}
+  #intro #iName{min-height:1.41em}
+  #intro .en,#intro .sub{line-height:1.85;min-height:1.85em}
+}
+</style>`;
+if (!html.includes(introLayout)) html = html.replace("</head>", introLayout + "\n</head>");
 write('index.html', html);
 
 /* ------------------------------ sitemap.xml ------------------------------ */
