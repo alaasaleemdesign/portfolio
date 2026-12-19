@@ -130,12 +130,12 @@
         "img/pr_1.webp",
         "img/pr_2.webp",
         "img/pr_4.webp",
-        "img/1.png",
-        "img/2.png",
-        "img/3.png",
-        "img/4.png",
-        "img/trifold-brochure-square-3.png",
-        "img/trifold-brochure-square-4.png"
+        "img/1.webp",
+        "img/2.webp",
+        "img/3.webp",
+        "img/4.webp",
+        "img/trifold-brochure-square-3.webp",
+        "img/trifold-brochure-square-4.webp"
       ],
       "desc": "ملفات تعريفية أصمّمها لإبراز هوية الشركات وعرض رؤيتها وخدماتها وأعمالها، بتنسيق أنيق وتسلسل واضح للمحتوى يعكس طابع كل شركة."
     },
@@ -168,7 +168,7 @@
     },
     {
       "title": "تصميم بنرات المواقع والمتاجر",
-      "cat": "img/banner.webp",
+      "cat": "banner",
       "img": "img/bn_0.webp",
       "gallery": [
         "img/bn_0.webp",
@@ -269,7 +269,7 @@
         "بنر عروض",
         "مقاسات متعددة"
       ],
-      "cat": "img/banner.webp"
+      "cat": "banner"
     }
   ],
   "process": [

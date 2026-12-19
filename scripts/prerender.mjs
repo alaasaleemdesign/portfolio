@@ -1,0 +1,304 @@
+#!/usr/bin/env node
+/**
+ * prerender.mjs — يولّد النسخة الثابتة من الموقع (لمحركات البحث وروبوتات الذكاء الاصطناعي)
+ * وملفات السيو من data/content.json، حتى يبقى كل شيء متزامناً مع لوحة التحكم.
+ *
+ * Generates, from data/content.json (single source of truth):
+ *   - the static, no-JavaScript HTML inside the <!--PRE:name--> regions of index.html
+ *     (crawlers that do not run JavaScript, e.g. most AI bots, then see the full content)
+ *   - canonical + Open Graph + Twitter + JSON-LD (schema.org) in <head>
+ *   - sitemap.xml, robots.txt, llms.txt
+ *   - the article list inside blog/index.html
+ *
+ * Usage:   node scripts/prerender.mjs          (write files)
+ *          node scripts/prerender.mjs --check  (exit 1 if files are out of date)
+ *
+ * No dependencies. Node 18+.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execSync } from 'node:child_process';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CHECK = process.argv.includes('--check');
+const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const exists = (f) => fs.existsSync(path.join(ROOT, f));
+const written = [];
+function write(f, content) {
+  const full = path.join(ROOT, f);
+  const old = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
+  if (old === content) return;
+  written.push(f);
+  if (!CHECK) {
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+}
+
+/* ------------------------------ إعدادات ------------------------------ */
+// عنوان الموقع يُقرأ من admin/config.yml (site_url). غيّره هناك إذا انتقلت لنطاق خاص.
+let SITE = 'https://alaasaleemdesign.github.io/portfolio/';
+if (exists('admin/config.yml')) {
+  const m = read('admin/config.yml').match(/^site_url:\s*(\S+)/m);
+  if (m) SITE = m[1];
+}
+if (!SITE.endsWith('/')) SITE += '/';
+const abs = (p) => new URL(p, SITE).href;
+
+const payload = JSON.parse(read('data/content.json'));
+const C = payload.config || payload;
+const ASSETS = payload.assets || {};
+const A = (k) => ASSETS[k] || k;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const waUrl = (t = '') => `https://wa.me/${C.whatsapp}${t ? '?text=' + encodeURIComponent(t) : ''}`;
+const today = new Date().toISOString().slice(0, 10);
+
+function lastmod(files) {
+  // تاريخ آخر تعديل: من git إن كانت الملفات غير معدّلة محلياً، وإلا تاريخ اليوم
+  try {
+    const dirty = execSync(`git status --porcelain -- ${files.join(' ')}`, { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    if (dirty) return today;
+    const d = execSync(`git log -1 --format=%cs -- ${files.join(' ')}`, { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    return d || today;
+  } catch { return today; }
+}
+
+/* ------------------------------ المقالات ------------------------------ */
+function meta(html, re) { const m = html.match(re); return m ? m[1].trim() : ''; }
+const posts = [];
+if (exists('blog')) {
+  for (const d of fs.readdirSync(path.join(ROOT, 'blog'), { withFileTypes: true })) {
+    if (!d.isDirectory() || !exists(`blog/${d.name}/index.html`)) continue;
+    const h = read(`blog/${d.name}/index.html`);
+    posts.push({
+      slug: d.name,
+      url: abs(`blog/${d.name}/`),
+      title: meta(h, /<h1[^>]*>([\s\S]*?)<\/h1>/).replace(/<[^>]+>/g, ''),
+      description: meta(h, /<meta name="description" content="([^"]*)"/),
+      published: meta(h, /<meta property="article:published_time" content="([^"]*)"/) || today,
+      modified: meta(h, /<meta property="article:modified_time" content="([^"]*)"/) || meta(h, /<meta property="article:published_time" content="([^"]*)"/) || today,
+    });
+  }
+  posts.sort((a, b) => b.published.localeCompare(a.published));
+}
+
+/* ---------------- مقاطع HTML (نفس ترميز الجافاسكريبت في index.html) ---------------- */
+const spark = '<svg viewBox="0 0 200 200" aria-hidden="true"><use href="#spark" class="star"/></svg>';
+const SW = '<svg class="sw" viewBox="0 0 300 24" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M4 15 C 70 3, 150 22, 296 7"/></svg>';
+const userSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c0-4 3.4-6.2 7.5-6.2s7.5 2.200 7.500 6.200"/></svg>';
+
+const R = {};
+R.navName = `${esc(C.name)}<i>|</i><span class="en">${esc(C.nameEn)}</span>`;
+R.status = esc(`${C.status} · ${C.city}`);
+R.h1 = C.hero.map((l, i) => `<span class="ln"><b>${l}</b>${i === C.hero.length - 1 ? SW : ''}</span>`).join('');
+R.lead = esc(C.lead);
+R.bYears = esc(C.stats[0].n);
+R.cNum = C.card.num.replace(/([A-Za-z+]+)/g, '<i>$1</i>');
+R.cTxt = esc(C.card.text);
+R.stats = C.stats.map((s) => `<div class="sg"><b data-n="${s.n}" data-s="${esc(s.s)}">${esc(s.n)}<i>${esc(s.s)}</i></b><span>${esc(s.l)}</span></div>`).join('');
+R.workIntro = esc(C.workIntro);
+R.filters = [['all', 'الكل'], ...Object.entries(C.categories)].map(([k, l]) => `<button class="chip" data-k="${k}" aria-pressed="${k === 'all'}">${esc(l)}</button>`).join('');
+R.grid = C.works.slice(0, C.initialWorks).map((w, i) => `
+    <li class="tile" style="animation-delay:${i * 55}ms">
+      <button data-i="${i}" data-cur="عرض" aria-label="عرض عمل ${esc(w.title)}">
+        <span class="shot"><img src="${esc(A(w.img))}" alt="${esc(w.title)}، من أعمال ${esc(C.name)}" loading="lazy"></span>
+        <span class="cap"><span class="ct"><small>${esc(C.categories[w.cat])}${w.gallery ? ` · ${w.gallery.length - 1} أعمال` : ''}</small><b>${esc(w.title)}</b></span><span class="go"><svg><use href="#arr"/></svg></span></span>
+      </button>
+    </li>`).join('');
+// نسخة نصية كاملة للخدمات (تُستبدل بواجهة التبويبات فور تشغيل الجافاسكريبت)
+R.svcList = `<div class="seo-svc">${C.services.map((s) => `<article><h3>${esc(s.title)}</h3><p>${esc(s.text)}</p><ul>${s.tags.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></article>`).join('')}</div>`;
+R.steps = C.process.map((s, i) => `<li class="stp rv"><span class="mark">${i + 1}</span><h3>${esc(s.t)}</h3><p>${esc(s.d)}</p></li>`).join('');
+R.tl = C.experience.map((x) => `<li class="rv"><span class="when">${esc(x.when)}</span><h3>${esc(x.role)}</h3><p class="org">${esc(x.org)}</p><p>${esc(x.text)}</p></li>`).join('');
+R.tools = C.tools.map((t) => `<span class="tool">${esc(t)}</span>`).join('');
+R.skills = C.skills.map((s) => `<li class="chip">${esc(s)}</li>`).join('');
+R.edu = C.education.map((e) => `<li><b>${esc(e.t)}</b><span>${esc(e.s)}</span></li>`).join('');
+R.pf = [...C.platforms, { n: 'واتساب', d: 'تواصل مباشر وسريع', u: waUrl('مرحباً علاء، شاهدت البورتفوليو.'), h: C.phoneShown }]
+  .map((p) => `<a href="${esc(p.u)}" target="_blank" rel="noopener"><span><b>${esc(p.n)}</b><span class="d">${esc(p.d)}</span><small>${esc(p.h)}</small></span><svg><use href="#arr"/></svg></a>`).join('');
+const rv = C.testimonials || [];
+R.revT = esc(C.testimonialsTitle);
+R.revL = esc(C.testimonialsLead);
+R.revGrid = rv.map((t, i) => `
+    <figure class="rcard rv${i === 0 ? ' big' : ''}" style="transition-delay:${i * 80}ms">
+      <span class="qm" aria-hidden="true">”</span>
+      <blockquote>${esc(t.text)}</blockquote>
+      <figcaption class="by"><span class="av">${userSvg}</span><span><b>${esc(t.who)}</b></span>${t.tag ? `<span class="tg">${esc(t.tag)}</span>` : ''}</figcaption>
+    </figure>`).join('');
+R.cTitle = esc(C.contactTitle);
+R.numLink = esc(C.phoneShown);
+R.clinks = C.platforms.map((p) => `<a href="${esc(p.u)}" target="_blank" rel="noopener">${esc(p.n)}</a>`).join('');
+R.typeSel = C.services.map((s) => `<option>${esc(s.title)}</option>`).join('') + '<option>شيء آخر</option>';
+R.foot = `© ${new Date().getFullYear()} ${esc(C.name)} | ${esc(C.nameEn)}`;
+
+/* ------------------------------ index.html ------------------------------ */
+let html = read('index.html');
+const title = meta(html, /<title>([\s\S]*?)<\/title>/);
+const description = meta(html, /<meta name="description" content="([^"]*)"/);
+
+function fillRegion(h, name, content) {
+  const re = new RegExp(`(<!--PRE:${name}-->)[\\s\\S]*?(<!--/PRE:${name}-->)`);
+  if (!re.test(h)) throw new Error(`index.html: missing <!--PRE:${name}--> region`);
+  return h.replace(re, (_, a, b) => a + content + b);
+}
+function setAttr(h, id, attr, val) {
+  const re = new RegExp(`(<[a-zA-Z0-9]+\\b[^>]*\\bid="${id}"[^>]*?)(\\s*/?>)`);
+  if (!re.test(h)) throw new Error(`index.html: no element with id="${id}"`);
+  return h.replace(re, (_, open, close) => {
+    const has = new RegExp(`\\s${attr}="[^"]*"`);
+    open = has.test(open) ? open.replace(has, ` ${attr}="${esc(val)}"`) : `${open} ${attr}="${esc(val)}"`;
+    return open + close;
+  });
+}
+
+for (const [name, content] of Object.entries(R)) html = fillRegion(html, name, content);
+const hello = 'مرحباً علاء، شاهدت البورتفوليو وأرغب بالتحدث عن مشروع.';
+html = setAttr(html, 'heroWa', 'href', waUrl(hello));
+html = setAttr(html, 'fabWa', 'href', waUrl(hello));
+html = setAttr(html, 'numLink', 'href', waUrl());
+html = setAttr(html, 'waBig', 'href', waUrl());
+html = setAttr(html, 'photo', 'src', A(C.photo));
+html = html.replace(/(<link rel="preload" href=")[^"]*(" as="image" fetchpriority="high">)/, (_, a, b) => a + esc(A(C.photo)) + b);
+if (rv.length) html = setAttr(html, 'revGrid', 'class', `rgrid n${rv.length}`);
+
+/* ---------------- البيانات المنظّمة (schema.org) + Open Graph ---------------- */
+const ogImage = abs('img/og-cover.jpg');
+const personId = `${SITE}#person`;
+const person = {
+  '@type': 'Person',
+  '@id': personId,
+  name: C.name,
+  alternateName: C.nameEn,
+  jobTitle: C.role,
+  description: C.lead,
+  url: SITE,
+  image: abs(A(C.photo)),
+  address: { '@type': 'PostalAddress', addressLocality: 'غزة', addressCountry: 'PS' },
+  knowsLanguage: ['ar'],
+  knowsAbout: C.skills,
+  sameAs: C.platforms.map((p) => p.u),
+  makesOffer: C.services.map((s) => ({
+    '@type': 'Offer',
+    itemOffered: { '@type': 'Service', name: s.title, description: s.text, areaServed: 'Worldwide', serviceType: C.categories[s.cat] || s.title },
+  })),
+};
+const graph = [
+  { '@type': 'WebSite', '@id': `${SITE}#website`, url: SITE, name: `${C.name} | ${C.nameEn}`, inLanguage: 'ar', publisher: { '@id': personId } },
+  {
+    '@type': 'ProfilePage', '@id': `${SITE}#webpage`, url: SITE, name: title, description, inLanguage: 'ar',
+    isPartOf: { '@id': `${SITE}#website` }, about: { '@id': personId }, mainEntity: { '@id': personId },
+    primaryImageOfPage: { '@type': 'ImageObject', url: ogImage, width: 1200, height: 630 },
+  },
+  person,
+  {
+    '@type': 'ItemList', '@id': `${SITE}#works`, name: 'أعمال مختارة', numberOfItems: C.works.length,
+    itemListElement: C.works.map((w, i) => ({
+      '@type': 'ListItem', position: i + 1,
+      item: { '@type': 'CreativeWork', name: w.title, description: w.desc, image: abs(A(w.img)), creator: { '@id': personId }, inLanguage: 'ar', genre: C.categories[w.cat] },
+    })),
+  },
+];
+const ld = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }, null, 2).replace(/</g, '\\u003c');
+const head = [
+  `<link rel="canonical" href="${SITE}">`,
+  `<meta property="og:type" content="website">`,
+  `<meta property="og:site_name" content="${esc(C.name)} | ${esc(C.nameEn)}">`,
+  `<meta property="og:locale" content="ar_AR">`,
+  `<meta property="og:title" content="${esc(title)}">`,
+  `<meta property="og:description" content="${esc(description)}">`,
+  `<meta property="og:url" content="${SITE}">`,
+  `<meta property="og:image" content="${ogImage}">`,
+  `<meta property="og:image:width" content="1200">`,
+  `<meta property="og:image:height" content="630">`,
+  `<meta property="og:image:alt" content="${esc(C.name)}، ${esc(C.role)} من غزة، فلسطين">`,
+  `<meta name="twitter:card" content="summary_large_image">`,
+  `<meta name="twitter:title" content="${esc(title)}">`,
+  `<meta name="twitter:description" content="${esc(description)}">`,
+  `<meta name="twitter:image" content="${ogImage}">`,
+  `<script type="application/ld+json">\n${ld}\n</script>`,
+].join('\n');
+html = fillRegion(html, 'head', '\n' + head + '\n');
+write('index.html', html);
+
+/* ------------------------------ sitemap.xml ------------------------------ */
+const urls = [
+  { loc: SITE, lastmod: lastmod(['data/content.json', 'index.html']) },
+  ...(posts.length ? [{ loc: abs('blog/'), lastmod: posts[0].modified }] : []),
+  ...posts.map((p) => ({ loc: p.url, lastmod: p.modified })),
+];
+write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${u.lastmod}</lastmod>\n  </url>`).join('\n')}\n</urlset>\n`);
+
+/* ------------------------------ robots.txt ------------------------------ */
+const searchBots = ['Googlebot', 'Bingbot', 'OAI-SearchBot', 'ChatGPT-User', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot', 'Perplexity-User'];
+const trainingBots = ['GPTBot', 'ClaudeBot', 'Google-Extended', 'CCBot', 'Applebot-Extended'];
+write('robots.txt', [
+  '# robots.txt — علاء سليم | Alaa Saleem',
+  '# ملاحظة: الروبوتات تقرأ هذا الملف من جذر النطاق فقط (/robots.txt).',
+  '',
+  '# 1) محركات البحث وروبوتات الإجابة بالذكاء الاصطناعي: مسموح لها بقراءة الموقع وذكر رابطه',
+  ...searchBots.flatMap((b) => [`User-agent: ${b}`, 'Allow: /', '']),
+  '# 2) روبوتات التدريب (نقل المحتوى لتدريب النماذج): ممنوعة',
+  ...trainingBots.flatMap((b) => [`User-agent: ${b}`, 'Disallow: /', '']),
+  '# 3) أي زاحف آخر',
+  'User-agent: *',
+  'Allow: /',
+  '',
+  `Sitemap: ${SITE}sitemap.xml`,
+  '',
+].join('\n'));
+
+/* ------------------------------- llms.txt ------------------------------- */
+const firstSentence = (t) => (t.split(/[.。]/)[0] || t).trim();
+write('llms.txt', [
+  `# ${C.name} | ${C.nameEn}`,
+  '',
+  `> ${C.name} مصمم جرافيك من ${C.city}، متخصص في ${C.ribbonA.slice(0, 6).join('، ')}. (${C.nameEn} is a graphic designer from Gaza, Palestine, specialising in logo design, brand identity, social media design and print design.)`,
+  '',
+  `${C.lead}`,
+  '',
+  `الموقع بالعربية (اتجاه من اليمين لليسار). ${C.stats.map((s) => `${s.l}: ${s.n}${s.s}`).join('، ')}.`,
+  '',
+  '## الصفحات',
+  `- [الصفحة الرئيسية — الأعمال والخدمات والخبرة](${SITE}): بورتفوليو ${C.name}، يضم الأعمال المختارة وتفاصيل الخدمات وخطوات العمل والخبرة وطرق التواصل`,
+  ...(posts.length ? [`- [المقالات](${abs('blog/')}): مقالات عملية في التصميم والهوية البصرية`] : []),
+  '',
+  ...(posts.length ? ['## المقالات', ...posts.map((p) => `- [${p.title}](${p.url}): ${p.description}`), ''] : []),
+  '## الخدمات',
+  ...C.services.map((s) => `- ${s.title}: ${s.text}`),
+  '',
+  '## الأعمال المختارة',
+  ...C.works.map((w) => `- ${w.title}: ${firstSentence(w.desc)}`),
+  '',
+  '## الخبرة',
+  ...C.experience.map((x) => `- ${x.role} — ${x.org} (${x.when})`),
+  '',
+  '## الحسابات الرسمية',
+  ...C.platforms.map((p) => `- [${p.n}](${p.u}): ${p.d}`),
+  '',
+  '## التواصل',
+  `- واتساب: ${waUrl()} (${C.phoneShown})`,
+  '',
+].join('\n'));
+
+/* --------------------------- قائمة المقالات --------------------------- */
+if (exists('blog/index.html')) {
+  const fmt = (d) => new Intl.DateTimeFormat('ar', { year: 'numeric', month: 'long', day: 'numeric', calendar: 'gregory', numberingSystem: 'latn' }).format(new Date(d + 'T12:00:00Z'));
+  const list = posts.map((p) => `
+      <li class="post">
+        <a href="${p.slug}/">
+          <time datetime="${p.published}">${fmt(p.published)}</time>
+          <h2>${esc(p.title)}</h2>
+          <p>${esc(p.description)}</p>
+          <span class="more">اقرأ المقال</span>
+        </a>
+      </li>`).join('');
+  write('blog/index.html', fillRegion(read('blog/index.html'), 'posts', list + '\n      '));
+}
+
+/* --------------------------------- نتيجة --------------------------------- */
+if (CHECK) {
+  if (written.length) { console.error('Out of date:', written.join(', ')); process.exit(1); }
+  console.log('All generated files are up to date.');
+} else {
+  console.log(written.length ? `Updated: ${written.join(', ')}` : 'Nothing to update.');
+}
