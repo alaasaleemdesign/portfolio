@@ -1,0 +1,45 @@
+name: Update SEO files
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'data/content.json'
+      - 'blog/**'
+      - 'scripts/prerender.mjs'
+      - 'admin/config.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: seo-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Generate static page and SEO files
+        run: node scripts/prerender.mjs
+
+      - name: Commit changes (if any)
+        run: |
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "تحديث تلقائي لملفات السيو"
+            git push
+          else
+            echo "Nothing to update."
+          fi
