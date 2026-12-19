@@ -263,6 +263,90 @@ html = html.replace(/^renderGrid\(\);$/m, () => [
 ].join('\n'));
 
 
+
+// Generate disposable, content-addressed previews only in the Pages build.
+// Keep original files and CMS paths untouched. Missing codecs fall back to originals.
+import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+const requireLocal = createRequire(import.meta.url);
+let sharp;
+try {
+  try { sharp = requireLocal('sharp'); }
+  catch {
+    if (process.env.GITHUB_ACTIONS !== 'true' || CHECK) throw Error('No local sharp');
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(),'portfolio-codec-'));
+    execFileSync('npm', ['install','--prefix',temp,'--ignore-scripts','--include=optional',
+      '--no-audit','--no-fund','--fetch-retries=1','sharp@0.34.5'],
+      {cwd:temp, timeout:90000, stdio:'inherit'});
+    sharp = createRequire(path.join(temp,'package.json'))('sharp');
+  }
+} catch(e) { console.warn('Preview encoder unavailable. Keeping original images.',e.message); }
+
+const covers = Object.create(null), thumbs = Object.create(null);
+const hero = A(C.photo);
+let quick = '';
+const generated = new Map();
+async function preview(src, width, q, inline=false) {
+  if (!sharp || typeof src !== 'string' || !/^img\/.+\.(webp|png|jpe?g|avif)$/i.test(src)) return '';
+  const filename=path.resolve(ROOT,src);
+  if(!filename.startsWith(path.join(ROOT,'img')+path.sep) || !fs.existsSync(filename)) return '';
+  const key=JSON.stringify([src,width,q,inline]);
+  if(generated.has(key)) return generated.get(key);
+  try {
+    const original=fs.statSync(filename).size;
+    const buf=await sharp(filename,{limitInputPixels:50000000}).rotate()
+      .resize({width,withoutEnlargement:true}).webp({quality:q,effort:4}).toBuffer();
+    if(inline) return buf.length < Math.min(original,18000) ? 'data:image/webp;base64,'+buf.toString('base64') : '';
+    if(buf.length>=original*0.94) return '';
+    const dest='img/preview-auto/'+createHash('sha256').update(buf).digest('hex').slice(0,20)+'.webp';
+    if(!CHECK) {
+      fs.mkdirSync(path.dirname(path.join(ROOT,dest)),{recursive:true});
+      fs.writeFileSync(path.join(ROOT,dest),buf);
+    }
+    generated.set(key,dest);
+    return dest;
+  } catch(e) {console.warn('Using original:',src,e.message);return '';}
+}
+quick=await preview(hero,224,70,true);
+for(const w of C.works) {
+  const src=A(w.img), cover=await preview(src,800,85);
+  if(cover) covers[src]=cover;
+  for(const k of w.gallery || []) {
+    const file=A(k), thumb=await preview(file,144,75);
+    if(thumb) thumbs[file]=thumb;
+  }
+}
+console.log('Image previews:',Object.keys(covers).length,'covers,',Object.keys(thumbs).length,'thumbnails, portrait:',!!quick);
+
+// Clean up any output from an earlier local build before regenerating.
+html=html.replace(/<img id="quick-photo"[^>]*>/g,'')
+  .replace(/<style id="photo-motion">[\s\S]*?<\/style>/g,'')
+  .replace(/<script id="preview-links">[\s\S]*?<\/script>/g,'');
+const preload=html.match(/<link rel="preload" href="[^"]+" as="image" fetchpriority="high">/);
+if(preload) html=html.replace(preload[0],'').replace('<meta charset="utf-8">',m=>m+preload[0]);
+html=html.replace('</style>', '</style><style id="photo-motion">.hero .art{transition:opacity .34s ease,transform .58s var(--ease)}.art.reveal-now{opacity:1;transform:none}</style>')
+  .replace(/intro\.classList\.add\("go"\);( document\.getElementById\("art"\)\.classList\.add\("reveal-now"\);)?/,
+    'intro.classList.add("go"); document.getElementById("art").classList.add("reveal-now");');
+if(quick) html=html.replace('<img class="fig" id="photo"',m=>'<img id="quick-photo" class="fig" alt="" aria-hidden="true" src="'+quick+'">'+m);
+const table=JSON.stringify({covers,thumbs}).replace(/</g,'\\u003c');
+const links='<script id="preview-links">const portfolioImages='+table+';'+
+  '(function(){const p=document.getElementById("photo"),q=document.getElementById("quick-photo");'+
+  'if(!p||!q)return;function ready(){if(p.naturalWidth)q.remove();}'+
+  'p.addEventListener("load",ready,{once:true});if(p.complete)ready();})();</script>';
+html=html.replace('<script type="application/json" id="portfolio-data">',m=>links+m);
+let cardIndex=0;
+html=html.replace(/<span class="shot"><img src="([^"]+)"([^>]*?) loading="lazy" decoding="async" fetchpriority="low">/g,
+ (tag,src,alt)=>{
+   if(src.includes('$'+'{')) return tag.replace(src,'$'+'{esc(portfolioImages.covers[A(w.img)] || A(w.img))}').replace('fetchpriority="low"','fetchpriority="auto"');
+   const file=A(C.works[cardIndex]?.img);
+   const url=covers[file] && esc(file)===src ? covers[file]:src;
+   const loading=cardIndex++<3 ? 'eager':'lazy';
+   return '<span class="shot"><img src="'+url+'"'+alt+' loading="'+loading+'" decoding="async" fetchpriority="auto">';
+ });
+html=html.replace('src="$'+'{esc(A(k))}" alt="" loading="lazy"', 'src="$'+'{esc(portfolioImages.thumbs[A(k)] || A(k))}" alt="" loading="lazy"');
+
 write('index.html', html);
 
 /* ------------------------------ sitemap.xml ------------------------------ */
