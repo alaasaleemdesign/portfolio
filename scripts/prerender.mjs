@@ -431,6 +431,14 @@ if (!html.includes('function galleryController(')) {
 }
 
 
+// Keep the mobile glow layer anchored as hero text reflows.
+const mobileGlow = `<style id="mobile-hero-glow">
+@media (max-width:900px){
+  #hero>.glow.b{inset:0;width:auto;height:auto;filter:none;border-radius:0;
+    background:radial-gradient(circle at 120px calc(100% - 350px),rgba(255,138,31,.985) 0px,rgba(255,138,31,.94) 100px,rgba(255,138,31,.81) 160px,rgba(255,138,31,.66) 205px,rgba(255,138,31,.43) 260px,rgba(255,138,31,.20) 320px,rgba(255,138,31,.07) 375px,rgba(255,138,31,.013) 450px,rgba(255,138,31,0) 540px)}
+}
+</style>`;
+if (!html.includes(mobileGlow)) html = html.replace("</head>", mobileGlow + "\n</head>");
 write('index.html', html);
 
 /* ------------------------------ sitemap.xml ------------------------------ */
