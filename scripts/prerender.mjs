@@ -284,6 +284,7 @@ try {
   }
 } catch(e) { console.warn('Preview encoder unavailable. Keeping original images.',e.message); }
 
+const views = Object.create(null);
 const covers = Object.create(null), thumbs = Object.create(null);
 const hero = A(C.photo);
 let quick = '';
@@ -313,11 +314,14 @@ quick=await preview(hero,224,70,true);
 for(const w of C.works) {
   const src=A(w.img), cover=await preview(src,800,85);
   if(cover) covers[src]=cover;
-  for(const k of w.gallery || []) {
+  for(const k of w.gallery || [w.img]) {
     const file=A(k), thumb=await preview(file,144,75);
     if(thumb) thumbs[file]=thumb;
+    const view=covers[file] || await preview(file,1000,85);
+    if(view) views[file]=view;
   }
 }
+console.log('Gallery display previews:',Object.keys(views).length);
 console.log('Image previews:',Object.keys(covers).length,'covers,',Object.keys(thumbs).length,'thumbnails, portrait:',!!quick);
 
 // Clean up any output from an earlier local build before regenerating.
@@ -330,7 +334,7 @@ html=html.replace('</style>', '</style><style id="photo-motion">.hero .art{trans
   .replace(/intro\.classList\.add\("go"\);( document\.getElementById\("art"\)\.classList\.add\("reveal-now"\);)?/,
     'intro.classList.add("go"); document.getElementById("art").classList.add("reveal-now");');
 if(quick) html=html.replace('<img class="fig" id="photo"',m=>'<img id="quick-photo" class="fig" alt="" aria-hidden="true" src="'+quick+'">'+m);
-const table=JSON.stringify({covers,thumbs}).replace(/</g,'\\u003c');
+const table=JSON.stringify({covers,thumbs,views}).replace(/</g,'\\u003c');
 const links='<script id="preview-links">const portfolioImages='+table+';'+
   '(function(){const p=document.getElementById("photo"),q=document.getElementById("quick-photo");'+
   'if(!p||!q)return;function ready(){if(p.naturalWidth)q.remove();}'+
@@ -346,6 +350,86 @@ html=html.replace(/<span class="shot"><img src="([^"]+)"([^>]*?) loading="lazy" 
    return '<span class="shot"><img src="'+url+'"'+alt+' loading="'+loading+'" decoding="async" fetchpriority="auto">';
  });
 html=html.replace('src="$'+'{esc(A(k))}" alt="" loading="lazy"', 'src="$'+'{esc(portfolioImages.thumbs[A(k)] || A(k))}" alt="" loading="lazy"');
+
+
+// The dialog renders a screen-sized file, with the original available on click.
+function galleryController(gal) {
+  const link = document.getElementById('galleryOriginal');
+  let ticket = 0, warm, timer;
+  const sources = portfolioImages.views || {};
+  const thumbs = portfolioImages.thumbs;
+  const covers = portfolioImages.covers;
+  function stop() {
+    clearTimeout(timer);
+    if (warm) warm.removeAttribute('src');
+    warm = null;
+  }
+  const modalNode = link.closest('dialog');
+  const cleanup = () => { ++ticket; stop(); modalNode.removeEventListener('close', cleanup); };
+  modalNode.addEventListener('close',cleanup);
+  return function show(pos) {
+    const id = ++ticket, file = A(gal[pos]);
+    const url = sources[file] || file;
+    const held = warm && warm.getAttribute('src') === url ? warm : null;
+    if (held) warm=null;
+    stop();
+    const old = document.getElementById('gMain');
+    const frame = old.cloneNode(false);
+    frame.removeAttribute('src');
+    link.href = new URL(file,document.baseURI).href;
+    if (!/^https?:$/.test(link.protocol)) link.removeAttribute('href');
+    const small = covers[file] || thumbs[file];
+    if (small) frame.src = small;
+    old.replaceWith(frame);
+    const current = () => id === ticket && frame.isConnected;
+    const loader = held || new Image();
+    loader.fetchPriority = 'high';
+    loader.decoding = 'async';
+    let fallback = false, committed = false;
+    function paint() {
+      if (!current() || committed || !loader.naturalWidth) return;
+      committed=true;
+      frame.src=loader.src;
+      const net=navigator.connection;
+      if (!gal[pos+1] || net?.saveData || /2g/.test(net?.effectiveType || '')) return;
+      timer=setTimeout(() => {
+        if (!current() || !modalNode.open || document.hidden) return;
+        const next=A(gal[pos+1]);
+        if (!sources[next]) return;
+        warm=new Image();
+        warm.fetchPriority='low';
+        warm.src=sources[next];
+      },180);
+    }
+    loader.onload=paint;
+    loader.onerror=()=>{
+      if (current() && !fallback && url !== file) {
+        fallback=true;
+        loader.src=file;
+      }
+    };
+    if (!held) loader.src=url;
+    else if (held.complete) {
+      if (held.naturalWidth) paint();
+      else { fallback=true; loader.src=file; }
+    }
+    return cleanup;
+  };
+}
+if (!html.includes('function galleryController(')) {
+  const beforeGallery=html;
+  html=html.replace('function openWork(i) {', () => galleryController.toString()+'\nlet closeGallery;\nfunction openWork(i) {')
+    .replace(/<img class="main" id="gMain"([^>]*?) src="\$\{esc\(A\(gal\[0\]\)\)\}"([^>]*?)>/,
+      (_,a,b)=>'<a id="galleryOriginal" style="display:block;position:relative;width:min(100%,760px);cursor:zoom-in" target="_blank" rel="noopener" title="فتح الصورة الأصلية في تبويب جديد"><img class="main" id="gMain"'+a+b+'></a>')
+    .replace('if (!modal.open) modal.showModal();',
+      'if (closeGallery) closeGallery();\n  if (!modal.open) modal.showModal();\n  const showImage = galleryController(gal);\n  closeGallery = showImage(0);')
+    .replace('$("#gMain").src = A(gal[gi]);', 'showImage(gi);');
+  if(!['id="galleryOriginal"','closeGallery = showImage(0)','showImage(gi);','let closeGallery;'].every(s=>html.includes(s))){
+    console.warn('Gallery template changed, keeping existing dialog');
+    html=beforeGallery;
+  }
+}
+
 
 write('index.html', html);
 
