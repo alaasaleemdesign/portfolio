@@ -218,6 +218,51 @@ const head = [
   `<script type="application/ld+json">\n${ld}\n</script>`,
 ].join('\n');
 html = fillRegion(html, 'head', '\n' + head + '\n');
+
+// Build the first view from the same public CMS snapshot as the SEO content.
+// Escape '<' so a text field can never terminate the inert JSON script element.
+const snapshot = JSON.stringify(payload).replace(/</g, '\\u003c');
+const dataTag = '<script type="application/json" id="portfolio-data">' + snapshot + '</script>';
+if (html.includes('id="portfolio-data"')) {
+  html = html.replace(/<script type="application\/json" id="portfolio-data">[\s\S]*?<\/script>/, () => dataTag);
+} else {
+  html = html.replace(/<script>\s*(?=\/\* =+)/, () => dataTag + '\n<script>\n');
+}
+if (!html.includes(dataTag)) throw Error('Expected portfolio boot script not found');
+html = html.replace(/    const response = await fetch\("data\/content\.json"[\s\S]*?const payload = await response\.json\(\);/,
+  '    const payload = JSON.parse(document.getElementById("portfolio-data").textContent);');
+
+// Paint the intro as soon as the browser reaches it, even on slow connections.
+const introText = {
+  iName: C.name.split(' ').map(w => '<span><b>' + esc(w) + '</b></span>').join(''),
+  iSub: esc(C.role + '، ' + C.city),
+  iEn: esc(C.nameEn)
+};
+for (const [id, text] of Object.entries(introText)) {
+  html = html.replace(new RegExp('(<(div|p)[^>]* id="' + id + '">)[\\s\\S]*?(</\\2>)'),
+    (_, start, tag, end) => start + text + end);
+}
+html = html.replace(/^\$\("#(?:iName|iEn|iSub)"\)\.(?:innerHTML|textContent) = .*;$/gm, '')
+  .replace(/^\$\("#photo"\)\.src = A\(C\.photo\);$/m, '')
+  .replace(/<link rel="preload" href="fonts\/thmanyah-(?:500|700)\.woff2"[^>]*>\s*/g, '')
+  .replace('D = 2300;', 'D = 1850;')
+  .replace(/(class="shot"><img src="[^"]*" alt="[^"]*" loading="lazy")(?: decoding="async" fetchpriority="low")?>/g,
+    '$1 decoding="async" fetchpriority="low">')
+  .replace('class="main" id="gMain" src=', 'class="main" id="gMain" fetchpriority="high" decoding="async" src=')
+  .replace('alt="" loading="lazy"></button>', 'alt="" loading="lazy" decoding="async" fetchpriority="low"></button>');
+
+// The builder already wrote the first grid. Keep its nodes and click handlers.
+html = html.replace(/^renderGrid\(\);$/m, () => [
+  'shown = C.works.slice(0, C.initialWorks);',
+  'if (!shown.length || $("#grid").querySelectorAll("button[data-i]").length !== shown.length) renderGrid();',
+  'else {',
+  '  const more = $("#moreBtn");',
+  '  more.hidden = shown.length >= C.works.length;',
+  '  more.textContent = "عرض كل الأعمال (" + C.works.length + ")";',
+  '}'
+].join('\n'));
+
+
 write('index.html', html);
 
 /* ------------------------------ sitemap.xml ------------------------------ */
