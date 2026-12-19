@@ -163,6 +163,7 @@ if (rv.length) html = setAttr(html, 'revGrid', 'class', `rgrid n${rv.length}`);
 
 /* ---------------- البيانات المنظّمة (schema.org) + Open Graph ---------------- */
 const ogImage = abs('img/og-cover.jpg');
+const siteHome = new URL('/', SITE).href;
 const personId = `${SITE}#person`;
 const person = {
   '@type': 'Person',
@@ -183,10 +184,10 @@ const person = {
   })),
 };
 const graph = [
-  { '@type': 'WebSite', '@id': `${SITE}#website`, url: SITE, name: `${C.name} | ${C.nameEn}`, inLanguage: 'ar', publisher: { '@id': personId } },
+  { '@type': 'WebSite', '@id': `${siteHome}#website`, url: siteHome, alternateName: [C.name, C.nameEn], name: `${C.name} | ${C.nameEn}`, inLanguage: 'ar', publisher: { '@id': personId } },
   {
     '@type': 'ProfilePage', '@id': `${SITE}#webpage`, url: SITE, name: title, description, inLanguage: 'ar',
-    isPartOf: { '@id': `${SITE}#website` }, about: { '@id': personId }, mainEntity: { '@id': personId },
+    isPartOf: { '@id': `${siteHome}#website` }, about: { '@id': personId }, mainEntity: { '@id': personId },
     primaryImageOfPage: { '@type': 'ImageObject', url: ogImage, width: 1200, height: 630 },
   },
   person,
@@ -453,25 +454,24 @@ const ribbonStart = 'fillTrack($("#trkO"), C.ribbonA); fillTrack($("#trkD"), C.r
 const ribbonLoader = `/* stable-ribbons */
 (() => {
   const orange = $("#trkO"), dark = $("#trkD");
-  let rendered = false, timer;
-  function render(useBrand) {
-    if (rendered) return;
-    rendered = true;
+  // Use the same swap-enabled face as the page, even after a slow connection.
+  let drawn = false, timer;
+  function draw() {
+    if (drawn) return;
+    drawn = true;
     clearTimeout(timer);
-    if (!useBrand) {
-      for (const track of [orange, dark]) track.style.fontFamily = "system-ui, sans-serif";
-    }
     fillTrack(orange, C.ribbonA);
     fillTrack(dark, C.ribbonB);
   }
-  if (!document.fonts || !document.fonts.load) return render(false);
-  timer = setTimeout(() => render(false), 1200);
+  if (!document.fonts || !document.fonts.load) return draw();
+  timer = setTimeout(draw, 1200);
   const sample = C.ribbonA.concat(C.ribbonB).join(" ");
-  document.fonts.load('900 30px "Thmanyah"', sample)
-    .then(faces => render(faces.length > 0), () => render(false));
+  document.fonts.load('900 30px "Thmanyah"', sample).then(draw, draw);
 })();`;
-if (html.includes(ribbonStart)) html = html.replace(ribbonStart, () => ribbonLoader);
-else if (!html.includes('/* stable-ribbons */')) console.warn('Ribbon markup changed, skipping ribbon optimization.');
+const oldRibbon = /\/\* stable-ribbons \*\/[\s\S]*?\n\}\)\(\);/;
+if (oldRibbon.test(html)) html = html.replace(oldRibbon, () => ribbonLoader);
+else if (html.includes(ribbonStart)) html = html.replace(ribbonStart, () => ribbonLoader);
+else console.warn("Ribbon markup changed");
 write('index.html', html);
 
 /* ------------------------------ sitemap.xml ------------------------------ */
@@ -546,7 +546,15 @@ if (exists('blog/index.html')) {
           <span class="more">اقرأ المقال</span>
         </a>
       </li>`).join('');
-  write('blog/index.html', fillRegion(read('blog/index.html'), 'posts', list + '\n      '));
+  const alignSite = text => text.replaceAll(SITE + '#website', siteHome + '#website');
+  for (const dir of fs.readdirSync(path.join(ROOT, 'blog'), {withFileTypes:true})) {
+    const file = 'blog/' + dir.name + '/index.html';
+    if (dir.isDirectory() && exists(file)) {
+      const article = read(file);
+      if (article.includes(SITE + '#website')) write(file, alignSite(article));
+    }
+  }
+  write('blog/index.html', fillRegion(alignSite(read('blog/index.html')), 'posts', list + '\n      '));
 }
 
 /* --------------------------------- نتيجة --------------------------------- */
