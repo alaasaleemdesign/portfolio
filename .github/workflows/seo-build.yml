@@ -1,5 +1,4 @@
-name: Update SEO and Deploy Portfolio
-
+name: Publish original portfolio
 on:
   push:
     branches: [main]
@@ -13,122 +12,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    if: github.ref == 'refs/heads/main'
+  restore:
+    if: github.repository == 'alaasaleemdesign/portfolio' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
-    outputs:
-      urls: ${{ steps.changes.outputs.urls }}
-
+    permissions:
+      contents: write
     steps:
-      - name: Checkout website
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      - name: Generate SEO files
-        run: node scripts/prerender.mjs
-
-      - name: Detect updated pages
-        id: changes
-        env:
-          BEFORE: ${{ github.event.before }}
+      - name: Restore the Dec 2 snapshot only on the initial workflow upload
+        shell: python
         run: |
-          python3 - <<'PY'
-          import json, os, subprocess
-
-          base = "https://alaasaleemdesign.github.io/portfolio/"
-          before = os.getenv("BEFORE")
-          urls = set()
-
-          if before and before.strip("0"):
-              files = subprocess.check_output(
-                  ["git", "diff", "--name-only", "-z", before, "HEAD"]
-              ).decode().split("\0")
-
-              for f in files:
-                  if f in ("index.html", "data/content.json"):
-                      urls.add(base)
-
-                  if f.startswith("blog/") and f.endswith("/index.html"):
-                      urls.add(base + "blog/")
-                      urls.add(base + f[:-10])
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              print("urls=" + json.dumps(sorted(urls)), file=out)
-
-          print("Updated URLs:", sorted(urls))
-          PY
-
-      - name: Prepare website files
-        run: |
-          mkdir -p "$RUNNER_TEMP/site"
-          rsync -a \
-            --exclude='.git/' \
-            --exclude='.github/' \
-            --exclude='scripts/' \
-            --exclude='README.md' \
-            --exclude='ADMIN-SETUP.md' \
-            ./ "$RUNNER_TEMP/site/"
-          test -s "$RUNNER_TEMP/site/index.html"
-          test -s "$RUNNER_TEMP/site/sitemap.xml"
-          test -s "$RUNNER_TEMP/site/data/content.json"
-
-      - name: Upload website
-        uses: actions/upload-pages-artifact@v4
+          import subprocess as sp
+          def git(*args):
+              return sp.check_output(['git', *args], text=True).strip()
+          old = '8b26fefb7151017a4a5ae80161f5537894cad6a0'
+          current = 'a8df309041c4326fd2071e9923f91f61faaf9e08'
+          workflow = '.github/workflows/seo-build.yml'
+          if git('rev-parse','HEAD^') == current:
+              if git('diff','--name-only',current,'HEAD') != workflow:
+                  raise SystemExit('Unexpected changes. No files restored.')
+              git('merge-base','--is-ancestor',old,current)
+              git('restore','--source='+old,'--staged','--worktree','--','.',':(exclude)'+workflow)
+              git('diff','--cached','--exit-code',old,'--','.',':(exclude)'+workflow)
+              git('diff','--exit-code','--',workflow)
+              git('-c','user.name=github-actions[bot]','-c','user.email=41898282+github-actions[bot]@users.noreply.github.com','commit','-m','Restore original portfolio from 2 December 2026')
+              git('push','origin','HEAD:refs/heads/main')
+          elif git('diff','--name-only',old,'HEAD','--', 'scripts/prerender.mjs','blog','sitemap.xml','llms.txt','robots.txt'):
+              raise SystemExit('Unexpected history or SEO files. Review before publishing.')
+          if git('rev-parse','HEAD') != git('ls-remote','origin','refs/heads/main').split()[0]:
+              raise SystemExit('Main changed during the run. No deployment.')
+          for path in ['index.html','data/content.json','admin/index.html','fonts','img']:
+              git('cat-file','-e','HEAD:'+path)
+          with open('original.tar','wb') as f:
+              sp.run(['git','archive','HEAD','--','.',':(exclude).github'],stdout=f,check=True)
+          import os
+          os.mkdir('_site')
+          sp.run(['tar','-xf','original.tar','-C','_site'],check=True)
+      - uses: actions/upload-pages-artifact@v4
         with:
-          path: ${{ runner.temp }}/site
-
+          path: _site
   deploy:
-    needs: build
+    needs: restore
     runs-on: ubuntu-latest
-
     permissions:
       pages: write
       id-token: write
-
     environment:
       name: github-pages
       url: ${{ steps.publish.outputs.page_url }}
-
     steps:
-      - name: Deploy website
-        id: publish
+      - id: publish
         uses: actions/deploy-pages@v4
 
-  indexnow:
-    needs: [build, deploy]
-    if: needs.build.outputs.urls != '[]'
-    runs-on: ubuntu-latest
-    permissions: {}
-
-    steps:
-      - name: Notify IndexNow
-        env:
-          URLS: ${{ needs.build.outputs.urls }}
-        run: |
-          key=acaf67fe473a24849cf98c79f5dd95ed
-          host=alaasaleemdesign.github.io
-
-          jq -n \
-            --arg host "$host" \
-            --arg key "$key" \
-            --argjson urls "$URLS" \
-            '{
-              host: $host,
-              key: $key,
-              keyLocation: ("https://" + $host + "/portfolio/" + $key + ".txt"),
-              urlList: $urls
-            }' > request.json
-
-          curl --fail-with-body \
-            --max-time 60 \
-            --json @request.json \
-            -w 'IndexNow HTTP %{http_code}\n' \
-            https://www.bing.com/indexnow
